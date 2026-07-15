@@ -1,7 +1,7 @@
 import bcrypt from "bcrypt"
 import cors from "cors"
 import "dotenv/config"
-import { desc, eq, sql } from "drizzle-orm"
+import { and, desc, eq, sql } from "drizzle-orm"
 import { drizzle } from "drizzle-orm/postgres-js"
 import express, { type NextFunction, type Request, type Response } from "express"
 import jwt, { type JwtPayload } from "jsonwebtoken"
@@ -279,6 +279,29 @@ app.get("/reports", verifyToken, asyncHandler(async (req: AuthenticatedRequest, 
   const rows = await db.select().from(reports).where(eq(reports.userId, req.userId)).orderBy(desc(reports.createdAt))
 
   res.json(rows.map(serializeReport))
+}))
+
+app.delete("/reports/:id", verifyToken, asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
+  if (!req.userId) {
+    return res.status(401).json({ error: "Invalid or expired token. Please log in again." })
+  }
+
+  const reportId = Number(req.params.id)
+
+  if (!Number.isInteger(reportId) || reportId <= 0) {
+    return res.status(400).json({ error: "Invalid report id." })
+  }
+
+  const [deletedReport] = await db
+    .delete(reports)
+    .where(and(eq(reports.id, reportId), eq(reports.userId, req.userId)))
+    .returning({ id: reports.id })
+
+  if (!deletedReport) {
+    return res.status(404).json({ error: "Report not found." })
+  }
+
+  res.json({ message: "Report deleted successfully." })
 }))
 
 async function extractTextFromUrl(rawUrl: string) {

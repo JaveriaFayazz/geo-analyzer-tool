@@ -143,3 +143,10 @@ export function getReports(token: string) {
     token,
   })
 }
+
+export function deleteReport(reportId: number, token: string) {
+  return request<MessageResponse>(`/reports/${reportId}`, {
+    method: "DELETE",
+    token,
+  })
+}

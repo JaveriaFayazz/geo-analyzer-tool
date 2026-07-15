@@ -18,6 +18,7 @@ import {
   Sparkles,
   Target,
   TrendingUp,
+  Trash2,
   UserRound,
 } from "lucide-react"
 import {
@@ -31,7 +32,7 @@ import {
 } from "react-router-dom"
 
 import { AppSidebar } from "@/components/app-sidebar"
-import { analyzeContent, getReports, login, resetPassword, signup, updateProfile, type AnalyzeResult, type Report } from "@/lib/api"
+import { analyzeContent, deleteReport, getReports, login, resetPassword, signup, updateProfile, type AnalyzeResult, type Report } from "@/lib/api"
 import { AuthProvider, useAuth } from "@/lib/auth"
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
 import { Badge } from "@/components/ui/badge"
@@ -800,7 +801,11 @@ function useUserReports() {
     [reports]
   )
 
-  return { error, isLoading, reports: parsedReports }
+  function removeReport(reportId: number) {
+    setReports((currentReports) => currentReports.filter((report) => report.id !== reportId))
+  }
+
+  return { error, isLoading, removeReport, reports: parsedReports }
 }
 
 function DashboardHome() {
@@ -1352,7 +1357,45 @@ function AnalysisResult({ result }: { result: AnalyzeResult }) {
 }
 
 function ReportsPage() {
-  const { error, isLoading, reports: parsedReports } = useUserReports()
+  const { token, logout } = useAuth()
+  const navigate = useNavigate()
+  const { error, isLoading, removeReport, reports: parsedReports } = useUserReports()
+  const [deleteError, setDeleteError] = useState("")
+  const [deletingReportId, setDeletingReportId] = useState<number | null>(null)
+
+  async function handleDeleteReport(report: ParsedReport) {
+    const confirmed = window.confirm(`Delete the report from ${formatDate(report.createdAt)}? This cannot be undone.`)
+
+    if (!confirmed) {
+      return
+    }
+
+    if (!token) {
+      logout()
+      navigate("/login")
+      return
+    }
+
+    setDeleteError("")
+    setDeletingReportId(report.id)
+
+    try {
+      await deleteReport(report.id, token)
+      removeReport(report.id)
+    } catch (caughtError) {
+      const message = caughtError instanceof Error ? caughtError.message : "Could not delete report."
+
+      if (message.toLowerCase().includes("token") || message.toLowerCase().includes("authenticated")) {
+        logout()
+        navigate("/login")
+        return
+      }
+
+      setDeleteError(message)
+    } finally {
+      setDeletingReportId(null)
+    }
+  }
 
   if (isLoading) {
     return <ReportsSkeleton />
@@ -1367,65 +1410,89 @@ function ReportsPage() {
   }
 
   return (
-    <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
-      {parsedReports.map((report) => (
-        <Card key={report.id} size="sm" className="rounded-[2rem] shadow-sm">
-          <CardHeader className="gap-2">
-            <Badge className="h-7 w-fit rounded-full px-3 text-sm">GEO Score: {report.geoScore}</Badge>
-            <CardTitle className="text-xl leading-tight">Report - {formatDate(report.createdAt)}</CardTitle>
-            <CardDescription className="text-base leading-relaxed">
-              {report.wordCount} words | {report.sentenceCount} sentences | {report.readingTime}
-            </CardDescription>
-          </CardHeader>
-          <CardContent className="space-y-4">
-            <div className="grid grid-cols-3 gap-2">
-              <Metric compact label="Clarity" value={report.clarityScore ?? "-"} />
-              <Metric compact label="Semantic" value={report.semanticScore ?? "-"} />
-              <Metric compact label="Structure" value={`${report.structureScore}/100`} />
-            </div>
-            <div className="space-y-2">
-              <p className="text-xs font-medium uppercase tracking-[0.12em] text-muted-foreground">Keywords</p>
-              <div className="flex flex-wrap gap-1.5">
-                {report.keywordsList.length ? (
-                  report.keywordsList.slice(0, 6).map((keyword) => (
-                    <span
-                      key={keyword}
-                      className="max-w-full rounded-full bg-muted px-2.5 py-1 text-xs font-medium text-muted-foreground"
+    <div className="space-y-4">
+      {deleteError ? <ErrorAlert message={deleteError} /> : null}
+      <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
+        {parsedReports.map((report) => {
+          const isDeleting = deletingReportId === report.id
+
+          return (
+            <Card key={report.id} size="sm" className="rounded-[2rem] shadow-sm">
+              <CardHeader className="gap-2">
+                <div className="flex items-start justify-between gap-3">
+                  <Badge className="h-7 w-fit rounded-full px-3 text-sm">GEO Score: {report.geoScore}</Badge>
+                  <Button
+                    size="icon"
+                    variant="outline"
+                    className="size-8 shrink-0 rounded-full text-destructive hover:bg-destructive/10 hover:text-destructive"
+                    aria-label={`Delete report from ${formatDate(report.createdAt)}`}
+                    disabled={isDeleting}
+                    onClick={() => handleDeleteReport(report)}
+                  >
+                    <Trash2 className="size-4" />
+                  </Button>
+                </div>
+                <CardTitle className="text-xl leading-tight">Report - {formatDate(report.createdAt)}</CardTitle>
+                <CardDescription className="text-base leading-relaxed">
+                  {report.wordCount} words | {report.sentenceCount} sentences | {report.readingTime}
+                </CardDescription>
+              </CardHeader>
+              <CardContent className="space-y-4">
+                <div className="grid grid-cols-3 gap-2">
+                  <Metric compact label="Clarity" value={report.clarityScore ?? "-"} />
+                  <Metric compact label="Semantic" value={report.semanticScore ?? "-"} />
+                  <Metric compact label="Structure" value={`${report.structureScore}/100`} />
+                </div>
+                <div className="space-y-2">
+                  <p className="text-xs font-medium uppercase tracking-[0.12em] text-muted-foreground">Keywords</p>
+                  <div className="flex flex-wrap gap-1.5">
+                    {report.keywordsList.length ? (
+                      report.keywordsList.slice(0, 6).map((keyword) => (
+                        <span
+                          key={keyword}
+                          className="max-w-full rounded-full bg-muted px-2.5 py-1 text-xs font-medium text-muted-foreground"
+                        >
+                          {keyword}
+                        </span>
+                      ))
+                    ) : (
+                      <span className="text-sm text-muted-foreground">-</span>
+                    )}
+                  </div>
+                </div>
+                {report.sourceUrl ? (
+                  <p className="break-words text-xs leading-relaxed text-muted-foreground">Source: {report.sourceUrl}</p>
+                ) : null}
+                <div className="space-y-2.5">
+                  {report.suggestionsList.slice(0, 3).map((suggestion) => (
+                    <p
+                      key={suggestion}
+                      className="rounded-2xl bg-muted/70 px-3.5 py-3 text-sm leading-relaxed text-muted-foreground"
                     >
-                      {keyword}
-                    </span>
-                  ))
-                ) : (
-                  <span className="text-sm text-muted-foreground">-</span>
-                )}
-              </div>
-            </div>
-            {report.sourceUrl ? (
-              <p className="break-words text-xs leading-relaxed text-muted-foreground">Source: {report.sourceUrl}</p>
-            ) : null}
-            <div className="space-y-2.5">
-              {report.suggestionsList.slice(0, 3).map((suggestion) => (
-                <p
-                  key={suggestion}
-                  className="rounded-2xl bg-muted/70 px-3.5 py-3 text-sm leading-relaxed text-muted-foreground"
-                >
-                  {suggestion}
-                </p>
-              ))}
-            </div>
-            <div className="flex flex-wrap gap-2 pt-1">
-              <Button size="sm" variant="outline" className="rounded-full" onClick={() => downloadReportPdf(report)}>
-                <Download className="size-4" />
-                PDF
-              </Button>
-              <Button size="sm" variant="outline" className="rounded-full" onClick={() => downloadReportDocx(report)}>
-                <Download className="size-4" />
-                Word
-              </Button>
-            </div>
-          </CardContent>
-        </Card>
-      ))}
+                      {suggestion}
+                    </p>
+                  ))}
+                </div>
+                <div className="flex flex-wrap gap-2 pt-1">
+                  <Button size="sm" variant="outline" className="rounded-full" onClick={() => downloadReportPdf(report)}>
+                    <Download className="size-4" />
+                    PDF
+                  </Button>
+                  <Button size="sm" variant="outline" className="rounded-full" onClick={() => downloadReportDocx(report)}>
+                    <Download className="size-4" />
+                    Word
+                  </Button>
+                  {isDeleting ? (
+                    <Badge variant="secondary" className="h-8 rounded-full px-3">
+                      Deleting...
+                    </Badge>
+                  ) : null}
+                </div>
+              </CardContent>
+            </Card>
+          )
+        })}
+      </div>
     </div>
   )
 }
