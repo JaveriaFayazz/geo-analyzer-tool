@@ -35,16 +35,16 @@ function AppSidebar({ onLogout, userName }: { onLogout: () => void; userName: st
 
   return (
     <Sidebar collapsible="icon">
-      <SidebarHeader className="p-3">
+      <SidebarHeader className="p-3 group-data-[collapsible=icon]:items-center group-data-[collapsible=icon]:px-0">
         <SidebarMenu>
           <SidebarMenuItem>
             <SidebarMenuButton
               size="lg"
               tooltip="GEO Analyzer"
-              className="group-data-[collapsible=icon]:justify-center"
+              className="group-data-[collapsible=icon]:size-9! group-data-[collapsible=icon]:justify-center"
               render={<Link to="/dashboard" />}
             >
-              <span className="flex size-8 shrink-0 items-center justify-center rounded-2xl bg-primary text-primary-foreground">
+              <span className="flex size-8 shrink-0 items-center justify-center rounded-2xl bg-primary text-primary-foreground group-data-[collapsible=icon]:size-8">
                 <Sparkles className="size-4" />
               </span>
               <span className="grid min-w-0 text-left leading-tight group-data-[collapsible=icon]:hidden">
@@ -55,10 +55,10 @@ function AppSidebar({ onLogout, userName }: { onLogout: () => void; userName: st
           </SidebarMenuItem>
         </SidebarMenu>
       </SidebarHeader>
-      <SidebarContent>
-        <SidebarGroup>
+      <SidebarContent className="group-data-[collapsible=icon]:items-center">
+        <SidebarGroup className="group-data-[collapsible=icon]:items-center group-data-[collapsible=icon]:px-0">
           <SidebarGroupContent>
-            <SidebarMenu>
+            <SidebarMenu className="group-data-[collapsible=icon]:items-center">
               {dashboardNav.map((item) => {
                 const isActive =
                   item.to === "/dashboard"
@@ -70,6 +70,7 @@ function AppSidebar({ onLogout, userName }: { onLogout: () => void; userName: st
                     <SidebarMenuButton
                       tooltip={item.label}
                       isActive={isActive}
+                      className="group-data-[collapsible=icon]:size-9! group-data-[collapsible=icon]:justify-center"
                       render={<NavLink end={item.to === "/dashboard"} to={item.to} />}
                     >
                       <item.icon />
@@ -83,16 +84,16 @@ function AppSidebar({ onLogout, userName }: { onLogout: () => void; userName: st
         </SidebarGroup>
       </SidebarContent>
       <SidebarSeparator />
-      <SidebarFooter className="p-3">
-        <SidebarMenu>
+      <SidebarFooter className="p-3 group-data-[collapsible=icon]:items-center group-data-[collapsible=icon]:px-0">
+        <SidebarMenu className="group-data-[collapsible=icon]:items-center">
           <SidebarMenuItem>
-            <SidebarMenuButton tooltip={userName} className="cursor-default">
+            <SidebarMenuButton tooltip={userName} className="cursor-default group-data-[collapsible=icon]:size-9! group-data-[collapsible=icon]:justify-center">
               <UserRound />
               <span className="truncate group-data-[collapsible=icon]:hidden">{userName}</span>
             </SidebarMenuButton>
           </SidebarMenuItem>
           <SidebarMenuItem>
-            <SidebarMenuButton tooltip="Logout" onClick={onLogout}>
+            <SidebarMenuButton tooltip="Logout" className="group-data-[collapsible=icon]:size-9! group-data-[collapsible=icon]:justify-center" onClick={onLogout}>
               <LogOut />
               <span className="group-data-[collapsible=icon]:hidden">Logout</span>
             </SidebarMenuButton>
