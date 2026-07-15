@@ -35,6 +35,16 @@ import { AppSidebar } from "@/components/app-sidebar"
 import { analyzeContent, deleteReport, getReports, login, resetPassword, signup, updateProfile, type AnalyzeResult, type Report } from "@/lib/api"
 import { AuthProvider, useAuth } from "@/lib/auth"
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import {
@@ -1362,11 +1372,10 @@ function ReportsPage() {
   const { error, isLoading, removeReport, reports: parsedReports } = useUserReports()
   const [deleteError, setDeleteError] = useState("")
   const [deletingReportId, setDeletingReportId] = useState<number | null>(null)
+  const [reportPendingDelete, setReportPendingDelete] = useState<ParsedReport | null>(null)
 
-  async function handleDeleteReport(report: ParsedReport) {
-    const confirmed = window.confirm(`Delete the report from ${formatDate(report.createdAt)}? This cannot be undone.`)
-
-    if (!confirmed) {
+  async function handleDeleteReport() {
+    if (!reportPendingDelete) {
       return
     }
 
@@ -1377,11 +1386,12 @@ function ReportsPage() {
     }
 
     setDeleteError("")
-    setDeletingReportId(report.id)
+    setDeletingReportId(reportPendingDelete.id)
 
     try {
-      await deleteReport(report.id, token)
-      removeReport(report.id)
+      await deleteReport(reportPendingDelete.id, token)
+      removeReport(reportPendingDelete.id)
+      setReportPendingDelete(null)
     } catch (caughtError) {
       const message = caughtError instanceof Error ? caughtError.message : "Could not delete report."
 
@@ -1427,7 +1437,7 @@ function ReportsPage() {
                     className="size-8 shrink-0 rounded-full text-destructive hover:bg-destructive/10 hover:text-destructive"
                     aria-label={`Delete report from ${formatDate(report.createdAt)}`}
                     disabled={isDeleting}
-                    onClick={() => handleDeleteReport(report)}
+                    onClick={() => setReportPendingDelete(report)}
                   >
                     <Trash2 className="size-4" />
                   </Button>
@@ -1493,6 +1503,28 @@ function ReportsPage() {
           )
         })}
       </div>
+      <AlertDialog open={Boolean(reportPendingDelete)} onOpenChange={(open) => !open && setReportPendingDelete(null)}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Delete this report?</AlertDialogTitle>
+            <AlertDialogDescription>
+              {reportPendingDelete
+                ? `This will permanently delete the report from ${formatDate(reportPendingDelete.createdAt)}. This action cannot be undone.`
+                : "This action cannot be undone."}
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel disabled={deletingReportId !== null}>Cancel</AlertDialogCancel>
+            <AlertDialogAction
+              className="bg-destructive/10 text-destructive hover:bg-destructive/20"
+              disabled={deletingReportId !== null}
+              onClick={handleDeleteReport}
+            >
+              {deletingReportId !== null ? "Deleting..." : "Delete Report"}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </div>
   )
 }
