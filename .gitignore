@@ -31,3 +31,9 @@ node_modules
 dist
 .DS_Store
 __MACOSX
+
+.env
+node_modules
+dist
+.DS_Store
+__MACOSX
