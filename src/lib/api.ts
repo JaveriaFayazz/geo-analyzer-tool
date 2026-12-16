@@ -19,6 +19,23 @@ export type MessageResponse = {
   message: string
 }
 
+export type GeoFactor = {
+  key: "evidence" | "relevance" | "trust" | "freshness" | "completeness" | "readability" | "structure"
+  label: string
+  score: number | null
+  weight: number
+  effectiveWeight: number
+  why: string
+  details: Record<string, number | string | boolean | null>
+}
+
+export type LegacyScores = {
+  clarityScore: number
+  semanticScore: number
+  structureScore: number
+  geoScore: number
+}
+
 export type AnalyzeResult = {
   sourceType: "text" | "url"
   sourceUrl?: string
@@ -40,6 +57,13 @@ export type AnalyzeResult = {
   structureScore: number
   summary: string
   suggestions: string[]
+  query?: string
+  grade?: string
+  factors?: GeoFactor[]
+  legacy?: LegacyScores
+  evidence?: { statistics: number; quotations: number; citations: number }
+  extraction?: { method: "readability" | "basic"; title: string; finalUrl: string }
+  extractedText?: string
 }
 
 export type Report = {
@@ -61,6 +85,8 @@ export type Report = {
   structureScore: number
   geoScore: number
   suggestions: string
+  searchQuery?: string | null
+  geoDetails?: string | null
   createdAt: string
 }
 
@@ -129,11 +155,11 @@ export function updateProfile(name: string, password: string, token: string) {
   })
 }
 
-export function analyzeContent(content: string, url: string, token: string) {
+export function analyzeContent(content: string, url: string, token: string, query = "") {
   return request<AnalyzeResult>("/analyze", {
     method: "POST",
     token,
-    body: JSON.stringify({ content, url }),
+    body: JSON.stringify({ content, url, query }),
   })
 }
 

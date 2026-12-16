@@ -31,6 +31,8 @@ export const reports = pgTable("reports", {
   structureScore: integer("structure_score"),
   geoScore: integer("geo_score"),
   suggestions: text("suggestions"),
+  searchQuery: text("search_query"),
+  geoDetails: text("geo_details"),
   createdAt: timestamp("created_at", { mode: "date" }).defaultNow().notNull(),
 })
 

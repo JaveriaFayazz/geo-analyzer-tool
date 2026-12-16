@@ -32,7 +32,7 @@ import {
 } from "react-router-dom"
 
 import { AppSidebar } from "@/components/app-sidebar"
-import { analyzeContent, deleteReport, getReports, login, resetPassword, signup, updateProfile, type AnalyzeResult, type Report } from "@/lib/api"
+import { analyzeContent, deleteReport, getReports, login, resetPassword, signup, updateProfile, type AnalyzeResult, type GeoFactor, type Report } from "@/lib/api"
 import { AuthProvider, useAuth } from "@/lib/auth"
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
 import {
@@ -70,7 +70,7 @@ import { cn } from "@/lib/utils"
 const analysisSteps = [
   "Preparing input",
   "Sending content to analyzer",
-  "Analyzing clarity, keywords, FAQs, and structure",
+  "Checking evidence, relevance, freshness, trust, and structure",
   "Saving report",
   "Analysis complete",
 ]
@@ -1128,6 +1128,8 @@ function AnalyzePage() {
   const { token, logout } = useAuth()
   const navigate = useNavigate()
   const [content, setContent] = useState("")
+  const [url, setUrl] = useState("")
+  const [query, setQuery] = useState("")
   const [result, setResult] = useState<AnalyzeResult | null>(null)
   const [error, setError] = useState("")
   const [isLoading, setIsLoading] = useState(false)
@@ -1137,8 +1139,8 @@ function AnalyzePage() {
     setError("")
     setProgressStep("")
 
-    if (!content.trim()) {
-      setError("Paste content before running the analyzer.")
+    if (!content.trim() && !url.trim()) {
+      setError("Paste content or enter a webpage URL before running the analyzer.")
       return
     }
 
@@ -1158,7 +1160,7 @@ function AnalyzePage() {
     ]
 
     try {
-      const [analysis] = await Promise.all([analyzeContent(content, "", token), wait(3400)])
+      const [analysis] = await Promise.all([analyzeContent(content, content.trim() ? "" : url.trim(), token, query.trim()), wait(3400)])
       setResult(analysis)
       setProgressStep(analysisSteps[4])
     } catch (caughtError) {
@@ -1182,9 +1184,29 @@ function AnalyzePage() {
       <Card>
         <CardHeader>
           <CardTitle>Content Analyzer</CardTitle>
-          <CardDescription>Paste text to analyze content structure and insights.</CardDescription>
+          <CardDescription>Paste text (or a webpage URL) and the search question it should answer.</CardDescription>
         </CardHeader>
         <CardContent className="space-y-4">
+          <div className="space-y-2">
+            <Label htmlFor="target-query">Target search question (recommended)</Label>
+            <Input
+              id="target-query"
+              placeholder="e.g. what is generative engine optimization"
+              value={query}
+              onChange={(event) => setQuery(event.target.value)}
+            />
+            <p className="text-xs text-muted-foreground">Used to score relevance. Without it, relevance is skipped.</p>
+          </div>
+          <div className="space-y-2">
+            <Label htmlFor="page-url">Webpage URL (optional, used only if the text box is empty)</Label>
+            <Input
+              id="page-url"
+              type="url"
+              placeholder="https://example.com/article"
+              value={url}
+              onChange={(event) => setUrl(event.target.value)}
+            />
+          </div>
           <Textarea
             className="min-h-72"
             placeholder="Paste your page text here..."
@@ -1312,24 +1334,80 @@ function AnalysisResultSkeleton() {
   )
 }
 
+function FactorBar({ factor }: { factor: GeoFactor }) {
+  const measured = factor.score !== null
+
+  return (
+    <div className="space-y-1.5">
+      <div className="flex items-center justify-between gap-3 text-sm">
+        <span className="font-medium">{factor.label}</span>
+        <span className="shrink-0 text-muted-foreground">
+          {measured ? `${factor.score}/100` : "Not measured"} · {measured ? `${factor.effectiveWeight}%` : "0%"} weight
+        </span>
+      </div>
+      <div className="h-2 overflow-hidden rounded-full bg-muted">
+        <div className="h-full rounded-full bg-primary" style={{ width: `${measured ? Math.max(0, Math.min(100, factor.score ?? 0)) : 0}%` }} />
+      </div>
+      <p className="text-xs leading-5 text-muted-foreground">{factor.why}</p>
+    </div>
+  )
+}
+
 function AnalysisResult({ result }: { result: AnalyzeResult }) {
+  const factorScore = (key: GeoFactor["key"]) => {
+    const score = result.factors?.find((factor) => factor.key === key)?.score
+    return score === null || score === undefined ? "-" : `${score}/100`
+  }
   const stats = [
     ["Words", result.words],
-    ["Characters", result.characters],
     ["Sentences", result.sentences],
     ["Paragraphs", result.paragraphs],
-    ["FAQ Count", result.faqCount],
-    ["Bullets", result.bullets],
+    ["Statistics found", result.evidence?.statistics ?? "-"],
+    ["Quotations found", result.evidence?.quotations ?? "-"],
+    ["Source citations found", result.evidence?.citations ?? "-"],
+    ["Q&A pairs (real FAQs)", result.faqCount],
+    ["List items", result.bullets],
   ]
 
   return (
     <div className="space-y-5">
       <div className="grid grid-cols-2 gap-3">
-        <Metric label="GEO Score" value={result.geoScore} />
-        <Metric label="Clarity" value={`${result.clarityScore}/100`} />
-        <Metric label="Semantic" value={`${result.semanticScore}/100`} />
-        <Metric label="Structure" value={`${result.structureScore}/100`} />
+        <Metric label={result.grade ? `GEO Score · ${result.grade}` : "GEO Score"} value={result.geoScore} />
+        <Metric label="Evidence" value={factorScore("evidence")} />
+        <Metric label="Relevance" value={factorScore("relevance")} />
+        <Metric label="Freshness" value={factorScore("freshness")} />
       </div>
+      {result.legacy ? (
+        <p className="rounded-xl bg-muted px-3 py-2 text-xs text-muted-foreground">
+          Old v1 score for the same text: {result.legacy.geoScore}/100 (v1 measured mostly readability and formatting).
+        </p>
+      ) : null}
+      {result.extractedText ? (
+        <details className="rounded-xl border px-3 py-2 text-sm">
+          <summary className="cursor-pointer font-medium">
+            Show extracted text ({result.words.toLocaleString()} words ·{" "}
+            {result.extraction?.method === "readability" ? "main article only" : "basic extraction, may include menus"})
+          </summary>
+          {result.extraction?.title ? <p className="mt-2 text-xs text-muted-foreground">Page title: {result.extraction.title}</p> : null}
+          <pre className="mt-2 max-h-80 overflow-auto whitespace-pre-wrap break-words rounded-lg bg-muted p-3 font-sans text-xs leading-5">
+            {result.extractedText}
+          </pre>
+          {result.extractedText.length >= 30000 ? (
+            <p className="mt-2 text-xs text-muted-foreground">Preview shows the first 30,000 characters. The full page was analyzed.</p>
+          ) : null}
+          <p className="mt-2 text-xs text-muted-foreground">
+            Sections such as References, See also and External links are counted as sources only, not as page content.
+          </p>
+        </details>
+      ) : null}
+      {result.factors?.length ? (
+        <div className="space-y-4">
+          <h3 className="font-medium">GEO factors</h3>
+          {result.factors.map((factor) => (
+            <FactorBar key={factor.key} factor={factor} />
+          ))}
+        </div>
+      ) : null}
       <Separator />
       <div className="grid gap-2">
         {stats.map(([label, value]) => (
@@ -1340,7 +1418,7 @@ function AnalysisResult({ result }: { result: AnalyzeResult }) {
         ))}
       </div>
       <div>
-        <h3 className="mb-2 font-medium">Keywords</h3>
+        <h3 className="mb-2 font-medium">Key terms</h3>
         <div className="flex flex-wrap gap-2">
           {result.keywords.length ? result.keywords.map((keyword) => <Badge key={keyword}>{keyword}</Badge>) : <Badge variant="secondary">No keywords</Badge>}
         </div>
@@ -1356,11 +1434,11 @@ function AnalysisResult({ result }: { result: AnalyzeResult }) {
         </div>
       </div>
       <div>
-        <h3 className="mb-2 font-medium">AI Summary</h3>
+        <h3 className="mb-2 font-medium">Opening summary</h3>
         <p className="text-sm leading-6 text-muted-foreground">{result.summary || "No summary generated."}</p>
       </div>
       <p className="text-sm text-muted-foreground">
-        Source: {result.sourceType === "url" ? result.sourceUrl : "Pasted text"}. Reading time: {result.readingTime}. Readability: {result.readability}. Headings: H1({result.h1}), H2({result.h2}), H3({result.h3}).
+        Source: {result.sourceType === "url" ? result.sourceUrl : "Pasted text"}.{result.query ? ` Target question: "${result.query}".` : ""} Reading time: {result.readingTime}. Readability: {result.readability}. Headings: H1({result.h1}), H2({result.h2}), H3({result.h3}).
       </p>
     </div>
   )

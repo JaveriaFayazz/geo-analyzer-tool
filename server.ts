@@ -5,10 +5,11 @@ import { and, desc, eq, sql } from "drizzle-orm"
 import { drizzle } from "drizzle-orm/postgres-js"
 import express, { type NextFunction, type Request, type Response } from "express"
 import jwt, { type JwtPayload } from "jsonwebtoken"
-import natural from "natural"
 import postgres from "postgres"
 import readingTime from "reading-time"
 import { reports, users, type ReportRow, type UserRow } from "./db/schema.ts"
+import { analyzeGeo, type PageMeta } from "./geo-scoring.ts"
+import { extractPageFromUrl, type ExtractionMethod } from "./page-extractor.ts"
 
 type AuthenticatedRequest = Request & {
   userId?: number
@@ -37,6 +38,7 @@ type ProfileBody = {
 type AnalyzeBody = {
   content?: string
   url?: string
+  query?: string
 }
 
 const connectionString = process.env.DATABASE_URL
@@ -96,6 +98,10 @@ async function initializeDatabase() {
       created_at TIMESTAMP NOT NULL DEFAULT NOW()
     )
   `)
+
+  // v2: store the target question and the full factor breakdown (JSON)
+  await db.execute(sql`ALTER TABLE reports ADD COLUMN IF NOT EXISTS search_query TEXT`)
+  await db.execute(sql`ALTER TABLE reports ADD COLUMN IF NOT EXISTS geo_details TEXT`)
 }
 
 function asyncHandler<TRequest extends Request>(
@@ -304,99 +310,21 @@ app.delete("/reports/:id", verifyToken, asyncHandler(async (req: AuthenticatedRe
   res.json({ message: "Report deleted successfully." })
 }))
 
-async function extractTextFromUrl(rawUrl: string) {
-  let pageUrl: URL
-
-  try {
-    pageUrl = new URL(rawUrl)
-  } catch {
-    throw new Error("Enter a valid webpage URL.")
-  }
-
-  if (!["http:", "https:"].includes(pageUrl.protocol)) {
-    throw new Error("Only HTTP and HTTPS webpage links are supported.")
-  }
-
-  const response = await fetch(pageUrl)
-
-  if (!response.ok) {
-    throw new Error(`Could not fetch webpage. Status ${response.status}.`)
-  }
-
-  const html = await response.text()
-
-  return html
-    .replace(/<script[\s\S]*?<\/script>/gi, " ")
-    .replace(/<style[\s\S]*?<\/style>/gi, " ")
-    .replace(/<noscript[\s\S]*?<\/noscript>/gi, " ")
-    .replace(/<h1[^>]*>([\s\S]*?)<\/h1>/gi, "\n# $1\n")
-    .replace(/<h2[^>]*>([\s\S]*?)<\/h2>/gi, "\n## $1\n")
-    .replace(/<h3[^>]*>([\s\S]*?)<\/h3>/gi, "\n### $1\n")
-    .replace(/<li[^>]*>([\s\S]*?)<\/li>/gi, "\n- $1\n")
-    .replace(/<\/p>/gi, "\n")
-    .replace(/<[^>]+>/g, " ")
-    .replace(/&nbsp;/gi, " ")
-    .replace(/&amp;/gi, "&")
-    .replace(/&lt;/gi, "<")
-    .replace(/&gt;/gi, ">")
-    .replace(/&quot;/gi, "\"")
-    .replace(/&#39;/gi, "'")
-    .replace(/[ \t\f\v]+/g, " ")
-    .replace(/\n\s+/g, "\n")
-    .replace(/\n{3,}/g, "\n\n")
-    .trim()
-}
-
-function buildSuggestions(metrics: {
-  words: number
-  sentences: number
-  avgSentenceLength: number
-  faqCount: number
-  h1: number
-  h2: number
-  bullets: number
-  keywords: string[]
-}) {
-  const suggestions: string[] = []
-
-  if (metrics.faqCount === 0) {
-    suggestions.push("Add more FAQs so AI search engines can match the page to question-style queries.")
-  }
-
-  if (metrics.avgSentenceLength > 24) {
-    suggestions.push("Simplify long sentences to improve clarity and answer extraction.")
-  }
-
-  if (metrics.h1 === 0 || metrics.h2 === 0) {
-    suggestions.push("Use clear H1 and H2 headings to make the page structure easier to understand.")
-  }
-
-  if (metrics.bullets < 3) {
-    suggestions.push("Add bullet lists for benefits, steps, or key takeaways.")
-  }
-
-  if (metrics.keywords.length < 3) {
-    suggestions.push("Add more topic-specific terms and related phrases for stronger semantic coverage.")
-  }
-
-  if (metrics.words < 150) {
-    suggestions.push("Expand the content with concise examples, definitions, and use cases.")
-  }
-
-  return suggestions.length
-    ? suggestions
-    : ["Content is well structured for GEO. Keep answers concise and update examples regularly."]
-}
-
 app.post("/analyze", verifyToken, async (req: AuthenticatedRequest, res: Response) => {
-  const { content: rawContent, url } = req.body as AnalyzeBody
+  const { content: rawContent, url, query: rawQuery } = req.body as AnalyzeBody
   const cleanUrl = typeof url === "string" ? url.trim() : ""
   const pastedContent = typeof rawContent === "string" ? rawContent.trim() : ""
+  const query = typeof rawQuery === "string" ? rawQuery.trim().slice(0, 300) : ""
   let content = pastedContent
+  let meta: PageMeta = {}
+  let extraction: { method: ExtractionMethod; title: string; finalUrl: string } | null = null
 
   try {
     if (!content && cleanUrl) {
-      content = await extractTextFromUrl(cleanUrl)
+      const page = await extractPageFromUrl(cleanUrl)
+      content = page.text
+      meta = page.meta
+      extraction = { method: page.method, title: page.title, finalUrl: page.finalUrl }
     }
   } catch (err) {
     const message = err instanceof Error ? err.message : "Could not analyze the webpage URL."
@@ -415,98 +343,44 @@ app.post("/analyze", verifyToken, async (req: AuthenticatedRequest, res: Respons
     })
   }
 
-  const words = content
-    .split(/\s+/)
-    .filter((word) => word.trim() !== "").length
-
-  const characters = content.length
-
-  const sentences = content
-    .split(/[.!?]+/)
-    .filter((sentence) => sentence.trim() !== "").length
-
-  const paragraphs = content
-    .split("\n")
-    .filter((paragraph) => paragraph.trim() !== "").length
-
-  const readingStats = readingTime(content)
-
-  const tfidf = new natural.TfIdf()
-  tfidf.addDocument(content)
-
-  const keywords = tfidf.listTerms(0).slice(0, 5).map((item) => item.term)
-
-  const sentenceArray = content
-    .split(/[.!?]+/)
-    .filter((sentence) => sentence.trim() !== "")
-
-  const summary = sentenceArray.length > 0
-    ? `${sentenceArray.slice(0, 2).join(". ")}.`.replace(/\s+/g, " ").trim()
-    : ""
-
-  const faqCount = (content.match(/\?/g) || []).length
-  const h1 = (content.match(/^# /gm) || []).length
-  const h2 = (content.match(/^## /gm) || []).length
-  const h3 = (content.match(/^### /gm) || []).length
-  const bullets = (content.match(/^[-*] /gm) || []).length
-
-  const avgSentenceLength = sentences > 0 ? words / sentences : words
-
-  const clarityScore = Math.max(
-    20,
-    Math.min(100, Math.round(100 - Math.max(0, avgSentenceLength - 14) * 3 + (paragraphs > 1 ? 8 : 0)))
-  )
-
-  const semanticScore = Math.min(100, Math.round(keywords.length * 12 + (words > 150 ? 20 : 0) + (h2 > 0 ? 10 : 0) + (faqCount > 0 ? 10 : 0)))
-
-  const readability = clarityScore >= 80 ? "Excellent" : clarityScore >= 60 ? "Good" : "Basic"
-
-  const structureScore =
-    (faqCount > 0 ? 30 : 0) +
-    (h1 > 0 ? 20 : 0) +
-    (h2 > 0 ? 20 : 0) +
-    (h3 > 0 ? 10 : 0) +
-    (bullets > 2 ? 20 : 0)
-
-  const suggestions = buildSuggestions({
-    words,
-    sentences,
-    avgSentenceLength,
-    faqCount,
-    h1,
-    h2,
-    bullets,
-    keywords,
-  })
-
-  const geoScore = Math.min(
-    100,
-    Math.round(clarityScore * 0.35 + semanticScore * 0.25 + structureScore * 0.3 + (faqCount > 0 ? 10 : 0))
-  )
-
   if (!req.userId) {
     return res.status(401).json({ error: "Invalid or expired token. Please log in again." })
   }
+
+  const analysis = analyzeGeo({ content, query, meta })
+  const readingStats = readingTime(content)
+  const factor = (key: string) => analysis.factors.find((f) => f.key === key)?.score ?? null
+  const m = analysis.metrics
+
+  // Older dashboard fields are kept, now filled from v2 factors:
+  // clarity = readability, semantic = relevance (or completeness without a question), structure = structure.
+  const clarityScore = factor("readability") ?? 0
+  const semanticScore = factor("relevance") ?? factor("completeness") ?? 0
+  const structureScore = factor("structure") ?? 0
+  const readability = clarityScore >= 80 ? "Excellent" : clarityScore >= 60 ? "Good" : "Basic"
+  const details = { version: analysis.version, grade: analysis.grade, factors: analysis.factors, legacy: analysis.legacy, metrics: m }
 
   try {
     await db.insert(reports).values({
       userId: req.userId,
       content,
-      wordCount: words,
-      characterCount: characters,
-      sentenceCount: sentences,
-      paragraphCount: paragraphs,
+      wordCount: m.words,
+      characterCount: m.characters,
+      sentenceCount: m.sentences,
+      paragraphCount: m.paragraphs,
       readingTime: readingStats.text,
-      keywords: JSON.stringify(keywords),
-      faqCount,
-      headingCount: `H1:${h1}, H2:${h2}, H3:${h3}`,
-      bulletCount: bullets,
+      keywords: JSON.stringify(analysis.keywords),
+      faqCount: m.faqPairs,
+      headingCount: `H1:${m.h1}, H2:${m.h2}, H3:${m.h3}, Plain:${m.plainHeadings}`,
+      bulletCount: m.listItems,
       clarityScore,
       semanticScore,
       sourceUrl: cleanUrl || null,
       structureScore,
-      geoScore,
-      suggestions: suggestions.join("\n"),
+      geoScore: analysis.geoScore,
+      suggestions: analysis.suggestions.join("\n"),
+      searchQuery: query || null,
+      geoDetails: JSON.stringify(details),
     })
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err)
@@ -514,26 +388,33 @@ app.post("/analyze", verifyToken, async (req: AuthenticatedRequest, res: Respons
   }
 
   res.json({
-    words,
-    characters,
-    sentences,
-    paragraphs,
+    words: m.words,
+    characters: m.characters,
+    sentences: m.sentences,
+    paragraphs: m.paragraphs,
     sourceType: cleanUrl && !pastedContent ? "url" : "text",
     sourceUrl: cleanUrl || undefined,
+    query: query || undefined,
     clarityScore,
     semanticScore,
-    geoScore,
+    geoScore: analysis.geoScore,
+    grade: analysis.grade,
     readability,
     readingTime: readingStats.text,
-    keywords,
-    faqCount,
-    h1,
-    h2,
-    h3,
-    bullets,
+    keywords: analysis.keywords,
+    faqCount: m.faqPairs,
+    h1: m.h1,
+    h2: m.h2,
+    h3: m.h3,
+    bullets: m.listItems,
     structureScore,
-    summary,
-    suggestions,
+    summary: analysis.summary,
+    suggestions: analysis.suggestions,
+    factors: analysis.factors,
+    legacy: analysis.legacy,
+    evidence: { statistics: m.statistics, quotations: m.quotations, citations: m.citations },
+    extraction: extraction ?? undefined,
+    extractedText: extraction ? content.slice(0, 30000) : undefined,
   })
 })
 
@@ -548,7 +429,6 @@ initializeDatabase()
     })
   })
   .catch((err: unknown) => {
-    const message = err instanceof Error ? err.message : String(err)
-    console.error("Database connection failed:", message)
+    console.error("Database connection failed:", err)
     process.exit(1)
   })
